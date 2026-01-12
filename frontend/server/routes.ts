@@ -3922,6 +3922,14 @@ To enable AI insights, configure the OpenAI API key in your environment.`;
         });
       }
 
+      // Faucet is only available on testnet
+      if (network !== "testnet") {
+        return res.status(403).json({
+          success: false,
+          error: "Faucet is only available on testnet"
+        });
+      }
+
       // Get client IP (handle proxies)
       const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim()
         || req.socket.remoteAddress
@@ -3981,6 +3989,14 @@ To enable AI insights, configure the OpenAI API key in your environment.`;
         return res.status(400).json({
           success: false,
           error: "Missing required parameters: network and wallet"
+        });
+      }
+
+      // Faucet is only available on testnet
+      if (network !== "testnet") {
+        return res.status(403).json({
+          success: false,
+          error: "Faucet is only available on testnet"
         });
       }
 
