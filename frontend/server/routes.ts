@@ -31,6 +31,7 @@ import {
   projectPolls,
   projectQuestionnaires,
   projectInsights,
+  faucetClaims,
   TIERS,
   TIER_VOTE_LIMITS,
   TIER_PULSE_THRESHOLDS,
@@ -3897,6 +3898,137 @@ To enable AI insights, configure the OpenAI API key in your environment.`;
     } catch (error) {
       console.error("Error fetching platform stats:", error);
       res.status(500).json({ success: false, error: "Failed to fetch platform statistics" });
+    }
+  });
+
+  // ============================================
+  // PULSE Faucet Rate Limiting
+  // ============================================
+
+  /**
+   * GET /api/faucet/check
+   * Check if the user's IP can claim from the PULSE faucet
+   * Query params: network (required), wallet (required)
+   * Returns: canClaim (boolean), nextClaimTime (ISO string if rate limited)
+   */
+  app.get("/api/faucet/check", async (req, res) => {
+    try {
+      const { network, wallet } = req.query;
+
+      if (!network || !wallet) {
+        return res.status(400).json({
+          success: false,
+          error: "Missing required parameters: network and wallet"
+        });
+      }
+
+      // Get client IP (handle proxies)
+      const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim()
+        || req.socket.remoteAddress
+        || "unknown";
+
+      // Check for existing claim in the last 24 hours
+      const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+      const [existingClaim] = await db
+        .select()
+        .from(faucetClaims)
+        .where(
+          and(
+            eq(faucetClaims.ipAddress, ip),
+            eq(faucetClaims.network, network as string),
+            gte(faucetClaims.claimedAt, twentyFourHoursAgo)
+          )
+        )
+        .orderBy(desc(faucetClaims.claimedAt))
+        .limit(1);
+
+      if (existingClaim) {
+        const nextClaimTime = new Date(existingClaim.claimedAt.getTime() + 24 * 60 * 60 * 1000);
+        return res.json({
+          success: true,
+          data: {
+            canClaim: false,
+            nextClaimTime: nextClaimTime.toISOString(),
+            lastClaimWallet: existingClaim.walletAddress,
+          },
+        });
+      }
+
+      res.json({
+        success: true,
+        data: {
+          canClaim: true,
+          nextClaimTime: null,
+        },
+      });
+    } catch (error) {
+      console.error("Error checking faucet eligibility:", error);
+      res.status(500).json({ success: false, error: "Failed to check faucet eligibility" });
+    }
+  });
+
+  /**
+   * POST /api/faucet/record
+   * Record a successful faucet claim
+   * Body: { network, wallet, txHash }
+   */
+  app.post("/api/faucet/record", async (req, res) => {
+    try {
+      const { network, wallet, txHash } = req.body;
+
+      if (!network || !wallet) {
+        return res.status(400).json({
+          success: false,
+          error: "Missing required parameters: network and wallet"
+        });
+      }
+
+      // Get client IP (handle proxies)
+      const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim()
+        || req.socket.remoteAddress
+        || "unknown";
+
+      // Double-check rate limit before recording
+      const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+      const [existingClaim] = await db
+        .select()
+        .from(faucetClaims)
+        .where(
+          and(
+            eq(faucetClaims.ipAddress, ip),
+            eq(faucetClaims.network, network),
+            gte(faucetClaims.claimedAt, twentyFourHoursAgo)
+          )
+        )
+        .limit(1);
+
+      if (existingClaim) {
+        return res.status(429).json({
+          success: false,
+          error: "Rate limit exceeded. You can only claim once every 24 hours.",
+        });
+      }
+
+      // Record the claim
+      await db.insert(faucetClaims).values({
+        ipAddress: ip,
+        walletAddress: wallet,
+        network,
+        txHash: txHash || null,
+      });
+
+      res.json({
+        success: true,
+        data: {
+          recorded: true,
+          nextClaimTime: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        },
+      });
+    } catch (error) {
+      console.error("Error recording faucet claim:", error);
+      res.status(500).json({ success: false, error: "Failed to record faucet claim" });
     }
   });
 

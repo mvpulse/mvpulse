@@ -14,7 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Trophy, Clock, Share2, AlertCircle, Loader2, Wallet, CheckCircle2, Gift, Send, Coins, XCircle, Users, HandCoins, Flame, ArrowUpRight } from "lucide-react";
+import { Trophy, Clock, Share2, AlertCircle, Loader2, Wallet, CheckCircle2, Gift, Send, Coins, XCircle, Users, HandCoins, Flame, ArrowUpRight, ArrowRight, Vote } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { useContract } from "@/hooks/useContract";
@@ -34,6 +34,7 @@ export default function PollDetails() {
   const { isConnected, address } = useWalletConnection();
   const {
     getPoll,
+    getAllPolls,
     vote,
     hasVoted: checkHasVoted,
     hasClaimed: checkHasClaimed,
@@ -76,6 +77,8 @@ export default function PollDetails() {
   const [isClosing, setIsClosing] = useState(false);
   const [isClosePollModalOpen, setIsClosePollModalOpen] = useState(false);
   const [selectedDistributionMode, setSelectedDistributionMode] = useState<number>(DISTRIBUTION_MODE.MANUAL_PULL);
+  const [recommendedPolls, setRecommendedPolls] = useState<PollWithMeta[]>([]);
+  const [isLoadingRecommended, setIsLoadingRecommended] = useState(false);
 
   const pollId = id ? parseInt(id, 10) : null;
 
@@ -121,6 +124,43 @@ export default function PollDetails() {
   useEffect(() => {
     fetchPollData();
   }, [fetchPollData]);
+
+  // Fetch recommended polls (active polls user hasn't voted on)
+  const fetchRecommendedPolls = useCallback(async () => {
+    if (!address || pollId === null) return;
+
+    setIsLoadingRecommended(true);
+    try {
+      const allPolls = await getAllPolls();
+
+      // Filter to get active polls user hasn't voted on (excluding current poll)
+      const recommendedPromises = allPolls
+        .filter(p => p.isActive && p.id !== pollId)
+        .map(async (p) => {
+          const voted = await checkHasVoted(p.id);
+          return { poll: p, voted };
+        });
+
+      const pollsWithVoteStatus = await Promise.all(recommendedPromises);
+      const notVotedPolls = pollsWithVoteStatus
+        .filter(({ voted }) => !voted)
+        .map(({ poll }) => poll)
+        .slice(0, 4); // Limit to 4 recommended polls
+
+      setRecommendedPolls(notVotedPolls);
+    } catch (error) {
+      console.error("Failed to fetch recommended polls:", error);
+    } finally {
+      setIsLoadingRecommended(false);
+    }
+  }, [address, pollId, getAllPolls, checkHasVoted]);
+
+  // Fetch recommended polls when user has voted
+  useEffect(() => {
+    if (userHasVoted && address) {
+      fetchRecommendedPolls();
+    }
+  }, [userHasVoted, address, fetchRecommendedPolls]);
 
   // Handle vote submission
   const handleVote = async () => {
@@ -718,6 +758,90 @@ export default function PollDetails() {
           </Card>
         </div>
       </div>
+
+      {/* Recommended Polls Section - shown after voting */}
+      {userHasVoted && (
+        <div className="mt-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+          <div className="flex items-center justify-between mb-6">
+            <h2 className="text-2xl font-display font-bold flex items-center gap-2">
+              <Vote className="w-6 h-6 text-primary" />
+              More Polls to Vote On
+            </h2>
+            <Link href="/dashboard">
+              <Button variant="outline" className="gap-2">
+                Browse All Polls <ArrowRight className="w-4 h-4" />
+              </Button>
+            </Link>
+          </div>
+
+          {isLoadingRecommended ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[1, 2, 3, 4].map((i) => (
+                <Card key={i} className="border-border/50">
+                  <CardHeader className="pb-3">
+                    <Skeleton className="h-5 w-3/4" />
+                  </CardHeader>
+                  <CardContent className="space-y-2">
+                    <Skeleton className="h-4 w-full" />
+                    <Skeleton className="h-4 w-2/3" />
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          ) : recommendedPolls.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {recommendedPolls.map((recPoll) => {
+                const recRewardPool = recPoll.reward_pool / 1e8;
+                return (
+                  <Link key={recPoll.id} href={`/poll/${recPoll.id}`}>
+                    <Card className="border-border/50 hover:border-primary/50 hover:bg-muted/30 transition-all cursor-pointer h-full">
+                      <CardHeader className="pb-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <CardTitle className="text-base line-clamp-2">{recPoll.title}</CardTitle>
+                          {recRewardPool > 0 && (
+                            <Badge variant="outline" className="shrink-0 bg-accent/10 text-accent border-accent/30 text-xs">
+                              <Coins className="w-3 h-3 mr-1" />
+                              {recRewardPool.toFixed(2)}
+                            </Badge>
+                          )}
+                        </div>
+                      </CardHeader>
+                      <CardContent>
+                        <p className="text-sm text-muted-foreground line-clamp-2 mb-3">
+                          {recPoll.description}
+                        </p>
+                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                          <span className="flex items-center gap-1">
+                            <Users className="w-3 h-3" /> {recPoll.totalVotes} votes
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> {recPoll.timeRemaining}
+                          </span>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  </Link>
+                );
+              })}
+            </div>
+          ) : (
+            <Card className="border-dashed border-muted-foreground/30 bg-muted/10">
+              <CardContent className="flex flex-col items-center justify-center py-12 text-center">
+                <CheckCircle2 className="w-12 h-12 text-green-500 mb-4" />
+                <h3 className="text-lg font-semibold mb-2">You're All Caught Up!</h3>
+                <p className="text-muted-foreground mb-4">
+                  You've voted on all available polls. Check back later for new ones!
+                </p>
+                <Link href="/dashboard">
+                  <Button variant="outline" className="gap-2">
+                    Browse All Polls <ArrowRight className="w-4 h-4" />
+                  </Button>
+                </Link>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
 
       {/* Close Poll Modal */}
       <Dialog open={isClosePollModalOpen} onOpenChange={setIsClosePollModalOpen}>

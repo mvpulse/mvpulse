@@ -671,3 +671,19 @@ export const projectInsights = pgTable("project_insights", {
 
 export type ProjectInsight = typeof projectInsights.$inferSelect;
 export type InsertProjectInsight = typeof projectInsights.$inferInsert;
+
+// ============================================
+// Faucet Claims (IP-based rate limiting)
+// ============================================
+
+export const faucetClaims = pgTable("faucet_claims", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  ipAddress: varchar("ip_address", { length: 45 }).notNull(), // IPv6 can be up to 45 chars
+  walletAddress: varchar("wallet_address", { length: 66 }).notNull(),
+  network: varchar("network", { length: 20 }).notNull(), // "testnet" | "mainnet"
+  txHash: varchar("tx_hash", { length: 66 }),
+  claimedAt: timestamp("claimed_at").defaultNow().notNull(),
+});
+
+export type FaucetClaim = typeof faucetClaims.$inferSelect;
+export type InsertFaucetClaim = typeof faucetClaims.$inferInsert;

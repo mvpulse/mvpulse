@@ -66,6 +66,11 @@ export default function WalletPage() {
   const [isTransferring, setIsTransferring] = useState(false);
   const [isClaimingPulse, setIsClaimingPulse] = useState(false);
 
+  // Faucet rate limiting state
+  const [faucetCanClaim, setFaucetCanClaim] = useState<boolean | null>(null);
+  const [faucetNextClaimTime, setFaucetNextClaimTime] = useState<string | null>(null);
+  const [isCheckingFaucet, setIsCheckingFaucet] = useState(false);
+
   const isTestnet = network === "testnet";
   const client = createAptosClient(config);
 
@@ -105,6 +110,40 @@ export default function WalletPage() {
     }
   }, [address, fetchBalance]);
 
+  // Check faucet eligibility
+  const checkFaucetEligibility = useCallback(async () => {
+    if (!address || !isTestnet) {
+      setFaucetCanClaim(null);
+      return;
+    }
+
+    setIsCheckingFaucet(true);
+    try {
+      const res = await fetch(`/api/faucet/check?network=${network}&wallet=${address}`, {
+        credentials: "include",
+      });
+      const data = await res.json();
+
+      if (data.success) {
+        setFaucetCanClaim(data.data.canClaim);
+        setFaucetNextClaimTime(data.data.nextClaimTime);
+      }
+    } catch (error) {
+      console.error("Failed to check faucet eligibility:", error);
+      // Default to allowing claim if check fails
+      setFaucetCanClaim(true);
+    } finally {
+      setIsCheckingFaucet(false);
+    }
+  }, [address, network, isTestnet]);
+
+  // Check faucet eligibility on mount
+  useEffect(() => {
+    if (address && isTestnet) {
+      checkFaucetEligibility();
+    }
+  }, [address, isTestnet, checkFaucetEligibility]);
+
   // Copy address to clipboard
   const copyAddress = () => {
     if (address) {
@@ -130,9 +169,20 @@ export default function WalletPage() {
     setTimeout(fetchBalance, 2000);
   };
 
-  // Handle PULSE faucet
+  // Handle PULSE faucet with rate limiting
   const handlePulseFaucet = async () => {
     if (!address) return;
+
+    // Check rate limit first
+    if (faucetCanClaim === false) {
+      const timeRemaining = faucetNextClaimTime
+        ? formatTimeUntil(new Date(faucetNextClaimTime))
+        : "24 hours";
+      toast.error("Faucet rate limited", {
+        description: `You can claim again in ${timeRemaining}`,
+      });
+      return;
+    }
 
     setIsClaimingPulse(true);
     try {
@@ -154,6 +204,22 @@ export default function WalletPage() {
         hash = response.hash;
       }
 
+      // Record the claim in the backend
+      try {
+        await fetch("/api/faucet/record", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ network, wallet: address, txHash: hash }),
+        });
+        // Update local state
+        setFaucetCanClaim(false);
+        setFaucetNextClaimTime(new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString());
+      } catch (recordError) {
+        console.error("Failed to record faucet claim:", recordError);
+        // Don't fail the whole operation if recording fails
+      }
+
       toast.success("PULSE claimed successfully!", {
         description: "You received 1,000 PULSE from the faucet",
         action: {
@@ -172,6 +238,21 @@ export default function WalletPage() {
     } finally {
       setIsClaimingPulse(false);
     }
+  };
+
+  // Helper function to format time until next claim
+  const formatTimeUntil = (date: Date): string => {
+    const now = new Date();
+    const diffMs = date.getTime() - now.getTime();
+    if (diffMs <= 0) return "now";
+
+    const hours = Math.floor(diffMs / (1000 * 60 * 60));
+    const minutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+
+    if (hours > 0) {
+      return `${hours}h ${minutes}m`;
+    }
+    return `${minutes}m`;
   };
 
   // Get selected token balance
@@ -552,26 +633,48 @@ export default function WalletPage() {
                   Participate in Polls
                 </Button>
               </Link>
-              {/* Get PULSE - Testnet only */}
+              {/* Get PULSE - Testnet only with rate limiting */}
               {isTestnet && (
-                <Button
-                  variant="outline"
-                  className="w-full justify-start border-purple-500/50 text-purple-600 hover:bg-purple-500/10"
-                  onClick={handlePulseFaucet}
-                  disabled={isClaimingPulse}
-                >
-                  {isClaimingPulse ? (
-                    <>
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                      Claiming...
-                    </>
-                  ) : (
-                    <>
-                      <Droplets className="w-4 h-4 mr-2" />
-                      Get PULSE (Faucet)
-                    </>
+                <div className="space-y-1">
+                  <Button
+                    variant="outline"
+                    className={`w-full justify-start ${
+                      faucetCanClaim === false
+                        ? "border-muted text-muted-foreground"
+                        : "border-purple-500/50 text-purple-600 hover:bg-purple-500/10"
+                    }`}
+                    onClick={handlePulseFaucet}
+                    disabled={isClaimingPulse || isCheckingFaucet || faucetCanClaim === false}
+                  >
+                    {isClaimingPulse ? (
+                      <>
+                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                        Claiming...
+                      </>
+                    ) : isCheckingFaucet ? (
+                      <>
+                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                        Checking...
+                      </>
+                    ) : faucetCanClaim === false ? (
+                      <>
+                        <Clock className="w-4 h-4 mr-2" />
+                        Faucet (Rate Limited)
+                      </>
+                    ) : (
+                      <>
+                        <Droplets className="w-4 h-4 mr-2" />
+                        Get PULSE (Faucet)
+                      </>
+                    )}
+                  </Button>
+                  {faucetCanClaim === false && faucetNextClaimTime && (
+                    <p className="text-xs text-muted-foreground flex items-center gap-1 pl-1">
+                      <Clock className="w-3 h-3" />
+                      Available in {formatTimeUntil(new Date(faucetNextClaimTime))}
+                    </p>
                   )}
-                </Button>
+                </div>
               )}
               {/* Get MOVE - Testnet only for Privy wallets */}
               {isPrivyWallet && isTestnet && (
